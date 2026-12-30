@@ -359,11 +359,15 @@ async def request_ai(messages):
                 if not choices:
                     last_error = RuntimeError("AI မှ အဖြေမရရှိပါ။")
                     continue
-                answer = choices[0].get("message", {}).get("content", "")
+                msg = choices[0].get("message") or {}
+                answer = msg.get("content")
                 if isinstance(answer, list):
                     answer = "".join(
                         item.get("text", "") for item in answer if isinstance(item, dict)
                     )
+                if not isinstance(answer, str):
+                    last_error = RuntimeError("AI အဖြေဖတ်မရပါ။")
+                    continue
                 answer = clean_myanmar_reply(answer)
                 if answer:
                     return answer
@@ -574,26 +578,45 @@ async def ai_message(update, context):
     question = message.text.strip()
     reply_context = ""
 
-    if message.reply_to_message is not None:
-        reply_context = (
-            message.reply_to_message.text
-            or message.reply_to_message.caption
-            or ""
-        ).strip()
+    reply_msg = message.reply_to_message
+    is_reply_to_bot = bool(
+        reply_msg
+        and reply_msg.from_user
+        and reply_msg.from_user.id == context.bot.id
+    )
+    is_reply_to_other = bool(
+        reply_msg
+        and reply_msg.from_user
+        and reply_msg.from_user.id != context.bot.id
+    )
+
+    if reply_msg is not None:
+        reply_context = (reply_msg.text or reply_msg.caption or "").strip()
 
     if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
-        bot_username = (context.bot.username or "").lower()
-        mention = f"@{bot_username}" if bot_username else ""
-        is_mentioned = bool(mention and mention in question.lower())
-        is_reply = message.reply_to_message is not None
-
-        if not get_group_ai(chat.id) and not (is_mentioned or is_reply):
+        # /aioff လုပ်ထားရင် reply ဖြစ်စေ mention ဖြစ်စေ လုံးဝမဖြေဘူး
+        if not get_group_ai(chat.id):
             return
 
-        if is_mentioned:
+        # User အချင်းချင်း reply လုပ်နေရင် မပြောဘူး
+        if is_reply_to_other:
+            return
+
+        bot_username = (context.bot.username or "").lower()
+        mention = f"@{bot_username}" if bot_username else ""
+        is_mentioned = bool(
+            (mention and mention in question.lower())
+            or re.search(r"\b(mama|ma)\b", question, re.IGNORECASE)
+        )
+
+        # မမကို reply လုပ်တာ ဒါမှမဟုတ် mention ခေါ်တာမှ ပြန်ဖြေမယ်
+        if not (is_mentioned or is_reply_to_bot):
+            return
+
+        if mention:
             question = re.sub(re.escape(mention), "", question, flags=re.IGNORECASE).strip()
 
-        if not question and reply_context:
+        if not question and is_reply_to_bot:
             question = "ဒီစာကို မမ ဘယ်လိုထင်လဲ?"
 
         if not question:
